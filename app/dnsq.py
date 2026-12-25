@@ -56,7 +56,9 @@ def query(name, kind, server, recursive=True, timeout=4):
 def _any(name, kind, servers=RESOLVERS, recursive=True):
     for server in servers:
         try:
-            return query(name, kind, server, recursive)[1]
+            code, records = query(name, kind, server, recursive)
+            if code in (0, 3):  # ответ есть: записи или «такого имени нет»
+                return records
         except (OSError, ValueError, IndexError, struct.error):
             continue
     return None
