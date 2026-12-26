@@ -146,8 +146,18 @@ class Panel:
     def inbound(self, iid):
         return next((row for row in self.inbounds() if row['id'] == iid), None)
 
+    def tagged(self, tag):
+        return next((row for row in self.inbounds() if row.get('tag') == tag), None)
+
+    def vless_keys(self):
+        rows = self.call('panel/api/server/getNewVlessEnc')['auths']
+        keys = next((row for row in rows if row.get('id') == 'x25519'), None)
+        if not keys:
+            raise Fail('Панель не выдала ключ шифрования VLESS')
+        return {key: keys[key] for key in ('decryption', 'encryption')}
+
     def add_inbound(self, **fields):
-        body = dict(enable=True, streamSettings={}, sniffing={}, **fields)
+        body = {'enable': True, 'streamSettings': {}, 'sniffing': {}, **fields}
         return self.call('panel/api/inbounds/add', body)['id']
 
     def update_inbound(self, row, **changes):
@@ -170,6 +180,9 @@ class Panel:
 
     def attach(self, email, iid):
         self.call(f'panel/api/clients/{urllib.parse.quote(email, safe="")}/attach', {'inboundIds': [iid]})
+
+    def detach(self, email, iid):
+        self.call(f'panel/api/clients/{urllib.parse.quote(email, safe="")}/detach', {'inboundIds': [iid]})
 
     # ── Xray ──
     def template(self):

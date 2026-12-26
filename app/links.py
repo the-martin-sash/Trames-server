@@ -4,8 +4,8 @@ import json
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 SLIPNET_FIELDS = 60  # формат slipnet:// версии 22
-TYPES = {'dnstt': 'dnstt', 'noizdns': 'sayedns', 'vaydns': 'vaydns'}
-TITLES = {'dnstt': 'DNSTT', 'noizdns': 'NoizDNS', 'vaydns': 'VayDNS'}
+TYPES = {'dnstt': 'dnstt', 'noizdns': 'sayedns', 'vaydns': 'vaydns', 'slipstream': 'ss'}
+TITLES = {'dnstt': 'DNSTT', 'noizdns': 'NoizDNS', 'vaydns': 'VayDNS', 'slipstream': 'Slipstream'}
 
 
 def b64(text):
@@ -77,7 +77,7 @@ def dns_link(mode, name, domain, public_key, user, password, resolvers):
 
 
 def rebuild(body, title, sids, person, extra=()):
-    """Подписка панели → подписка Trames. extra – готовые строки DNS-туннелей."""
+    """Подписка панели → подписка Trames. extra – готовые строки DNS-туннелей и XDRIVE."""
     text = body.decode('utf-8', 'replace').strip()
     if '://' not in text:
         text = unb64(text)

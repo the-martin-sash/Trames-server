@@ -3,7 +3,7 @@ import json
 import secrets
 import time
 
-from . import links, panel, system, telegram
+from . import addons, cdn, links, panel, system, telegram, xdrive
 
 EVERY = '''[Unit]
 Description=Trames: sync people
@@ -41,7 +41,7 @@ def works(row, now=None):
 
 
 def tunnels(state):
-    return {tag: item for tag, item in state['addons'].items() if tag in ('dnstt', 'vaydns') and item.get('on')}
+    return {tag: item for tag, item in state['addons'].items() if tag in addons.DNS and item.get('on')}
 
 
 def dns_lines(state, email, password):
@@ -54,6 +54,13 @@ def dns_lines(state, email, password):
     return result
 
 
+def drive_lines(state, row):
+    item = state['addons'].get(xdrive.TAG)
+    if not (item and item['on'] and xdrive.given(state, row)):
+        return []
+    return [xdrive.link(item, row['uuid'], f'{state["title"]} · XDRIVE')]
+
+
 def sync(state, api, save=True):
     """Приводит сервер в соответствие с панелью. Возвращает True, если что-то поменялось."""
     before = json.dumps(state, sort_keys=True)
@@ -61,12 +68,13 @@ def sync(state, api, save=True):
     inbounds = {row['id']: row for row in api.inbounds()}
     people = api.people()
 
-    awg = state['addons'].get('awg')
-    if awg and awg.get('on') and awg['inbound'] in inbounds:
-        for row in people:
-            if awg['inbound'] not in (row.get('inboundIds') or []):
-                api.attach(row['email'], awg['inbound'])
-                changed = True
+    for tag in ('awg', cdn.TAG):  # эти подключения есть у всех
+        item = state['addons'].get(tag)
+        if item and item.get('on') and item['inbound'] in inbounds:
+            for row in people:
+                if item['inbound'] not in (row.get('inboundIds') or []):
+                    api.attach(row['email'], item['inbound'])
+                    changed = True
 
     # Личные пароли DNS-туннелей и Telegram: по номеру записи, чтобы новый человек не получил старый пароль.
     known = {str(row['id']) for row in people}
@@ -100,8 +108,8 @@ def sync(state, api, save=True):
     public = {
         'title': state['title'], 'path': state['path'], 'sids': sids,
         'source': {'domain': api.domain, 'port': int(conf['subPort']), 'path': conf['subPath']},
-        'people': {row['subId']: {'on': works(row), 'dns': dns_lines(state, row['email'],
-                                                                     state['people'][str(row['id'])]['dns'])}
+        'people': {row['subId']: {'on': works(row), 'dns': [
+            *dns_lines(state, row['email'], state['people'][str(row['id'])]['dns']), *drive_lines(state, row)]}
                    for row in people if row.get('subId')},
     }
     target, text = system.VAR / 'pub.json', json.dumps(public, ensure_ascii=False)

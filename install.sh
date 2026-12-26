@@ -19,7 +19,7 @@ main() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o DPkg::Lock::Timeout=300 update -qq
     apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends \
-        python3 curl ca-certificates tar ufw qrencode iproute2 sudo openssh-server >/dev/null
+        python3 curl ca-certificates openssl tar ufw qrencode iproute2 sudo openssh-server >/dev/null
 
     if [[ -n ${TRAMES_SOURCE:-} ]]; then
         cp -r -- "$TRAMES_SOURCE" "$work/src"

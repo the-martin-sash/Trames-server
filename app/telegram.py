@@ -2,18 +2,15 @@
 
 Настройки Telemt взяты из install_Cloudflare; вместо Docker – один файл и служба."""
 import hashlib
-import http.client
 import io
 from pathlib import Path
 import secrets
 import shutil
 import socket
-import ssl
 import tarfile
-import tempfile
 import time
 
-from . import addons, dnsq, panel, system
+from . import addons, dnsq, site, system
 from .system import BIN, VAR, run
 from .ui import Fail, ask, info, ok, step, warn, yes
 
@@ -28,21 +25,11 @@ FILES = {
     'arm64': ('aarch64', '8730080863f8f8ed52ee11f9c51c4daa30b3044fc842538bf6dd8c91ac0572c1',
               'b0d1d02fee10ca4a750a1acd915cff2e1ef8025b9686670037b010329a7e5541'),
 }
-COVER_URL = 'https://codeload.github.com/xPROMSx/3x-ui-auto-nginx/tar.gz/refs/tags/v3.2.0'
-COVER_SHA = 'fb7dac86bc3340ffc2466a1bf204eb5537cf844efd461132aab889ad777e3749'  # сумма всех файлов генератора
-COVER_CODES = ('A1', 'A2', 'A3', 'B1', 'B2', 'B3')
 PROGRAM = BIN / 'telemt'
 CONFIG = VAR / 'telemt.toml'
 SITE = VAR / 'site-tg'
 USER = 'trames-tg'
 UNIT = 'trames-telegram.service'
-NGINX = Path('/etc/nginx')
-VHOST = NGINX / 'sites-enabled/trames-tg.conf'
-SNI = NGINX / 'stream-sni.d/trames.conf'
-UPSTREAM = NGINX / 'stream-upstreams.d/trames.conf'
-LIVE = Path('/etc/letsencrypt/live')
-HOOK = Path('/etc/letsencrypt/renewal-hooks/deploy/trames')
-ACME = Path('/var/www/acme')
 
 
 # ── программа и сайт-прикрытие ────────────────────────────────────────
@@ -58,45 +45,6 @@ def fetch_program():
         raise Fail('Программа Telemt не совпала с проверенной суммой и не установлена')
     BIN.mkdir(parents=True, exist_ok=True)
     system.write(PROGRAM, body, 0o755)
-
-
-def tree_sha(root):
-    total = hashlib.sha256()
-    for path in sorted(item for item in root.rglob('*') if item.is_file()):
-        total.update(f'{path.relative_to(root).as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n'.encode())
-    return total.hexdigest()
-
-
-def pick_cover():
-    """Шаблон, которого ещё нет на сайтах панели и REALITY этого сервера."""
-    try:
-        used = (panel.DB.parent / 'cover-sites.json').read_text()
-    except OSError:
-        used = ''
-    free = [code for code in COVER_CODES if f'"{code}"' not in used] or COVER_CODES
-    return {'code': secrets.choice(free), 'seed': secrets.token_hex(8), 'date': time.strftime('%Y-%m-%d')}
-
-
-def make_site(cover):
-    """Многостраничный сайт генератором 3X-UI AUTO NGINX. По тем же данным выходит тот же сайт."""
-    if (SITE / 'index.html').is_file():
-        return
-    data = system.fetch(COVER_URL)
-    with tempfile.TemporaryDirectory(prefix='trames-', dir=VAR) as work:
-        work, part = Path(work), '/assets/cover-sites/'
-        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
-            for item in tar.getmembers():
-                if part in item.name and item.isfile():
-                    item.name = item.name.split(part, 1)[1]
-                    tar.extract(item, work / 'cover', filter='data')
-        if tree_sha(work / 'cover') != COVER_SHA:
-            raise Fail('Генератор сайта не совпал с проверенной суммой')
-        run('python3', '-I', work / 'cover/tools/generate.py', '--out', work / 'out', '--sites', cover['code'],
-            '--seed', cover['seed'], '--now', cover['date'])
-        shutil.rmtree(SITE, ignore_errors=True)
-        shutil.move(work / 'out' / cover['code'], SITE)
-    for path in (SITE, *SITE.rglob('*')):
-        path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 # ── люди ──────────────────────────────────────────────────────────────
@@ -189,30 +137,11 @@ def link(state, row):
 
 def nginx_files(item, stage):
     """stage: acme – только для сертификата, on – прокси, off – один сайт, drop – убрать всё."""
-    if stage == 'drop':
-        return {VHOST: None, SNI: None, UPSTREAM: None}
-    name = item['domain']
-    vhost = f'''{system.MARK}server {{
-    listen 80;
-    server_name {name};
-    server_tokens off;
-    access_log off;
-    location ^~ /.well-known/acme-challenge/ {{
-        root {ACME};
-        default_type text/plain;
-        try_files $uri =404;
-    }}
-    location / {{ return 301 https://$host$request_uri; }}
-}}
-'''
-    if stage == 'acme':
-        return {VHOST: vhost, SNI: None, UPSTREAM: None}
-    # С nginx 1.25.1 http2 включается отдельной строкой.
-    version = run('nginx', '-v', check=False).stderr.partition('nginx/')[2].split()[0]
-    modern = tuple(int(x) for x in version.split('.')[:3]) >= (1, 25, 1)
-    if stage == 'on':
-        # Весь домен идёт в Telemt: он сам отличает своих от посторонних и отдаёт им сайт.
-        place = '''    location / {
+    if stage != 'on':
+        return site.vhosts('tg', item['domain'], item['tls_port'], 'on' if stage == 'off' else stage,
+                           place=site.static(SITE))
+    # Весь домен идёт в Telemt: он сам отличает своих от посторонних и отдаёт им сайт.
+    place = '''    location / {
         proxy_pass http://trames_telemt;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -227,7 +156,7 @@ def nginx_files(item, stage):
         proxy_next_upstream off;
     }
 '''
-        vhost += f'''map $http_upgrade $trames_upgrade {{
+    extra = f'''map $http_upgrade $trames_upgrade {{
     default upgrade;
     '' '';
 }}
@@ -238,85 +167,13 @@ server {{
     server_tokens off;
     access_log off;
     absolute_redirect off;
-    root {SITE};
-    index index.html;
-    error_page 404 /404.html;
-    location / {{ try_files $uri $uri/ =404; }}
-}}
+{site.static(SITE)}}}
 upstream trames_telemt {{
     server 127.0.0.1:{item["port"]};
     keepalive 64;
 }}
 '''
-    else:
-        place = f'''    root {SITE};
-    index index.html;
-    error_page 404 /404.html;
-    location / {{ try_files $uri $uri/ =404; }}
-'''
-    vhost += f'''server {{
-    listen 127.0.0.1:{item["tls_port"]} ssl{"" if modern else " http2"} proxy_protocol;
-{"    http2 on;" + chr(10) if modern else ""}    server_name {name};
-    server_tokens off;
-    access_log off;
-    port_in_redirect off;
-    set_real_ip_from 127.0.0.1;
-    real_ip_header proxy_protocol;
-    ssl_certificate {LIVE}/{name}/fullchain.pem;
-    ssl_certificate_key {LIVE}/{name}/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    client_max_body_size 2m;
-{place}}}
-'''
-    return {VHOST: vhost, SNI: f'{system.MARK}{name} trames_tg;\n',
-            UPSTREAM: f'{system.MARK}upstream trames_tg {{ server 127.0.0.1:{item["tls_port"]}; }}\n'}
-
-
-def http_text(name, path):
-    link = http.client.HTTPConnection('127.0.0.1', 80, timeout=3)
-    try:
-        link.request('GET', path, headers={'Host': name})
-        return link.getresponse().read(1000)
-    except (OSError, http.client.HTTPException):
-        return b''
-    finally:
-        link.close()
-
-
-def certificate(name):
-    if (LIVE / name / 'fullchain.pem').is_file():
-        return
-    folder = ACME / '.well-known/acme-challenge'
-    folder.mkdir(parents=True, exist_ok=True)
-    probe = folder / f'trames-{secrets.token_hex(8)}'
-    system.write(probe, 'trames')
-    try:
-        # nginx перечитывает настройки не мгновенно: ждём, пока он начнёт отдавать ответы центру сертификации.
-        if not any(http_text(name, f'/.well-known/acme-challenge/{probe.name}') == b'trames' or time.sleep(0.5)
-                   for _ in range(12)):
-            raise Fail(f'nginx не отвечает на порту 80 для {name}')
-        time.sleep(1)  # старые процессы nginx ещё могли ответить по-старому
-    finally:
-        probe.unlink(missing_ok=True)
-    info('Получаю сертификат, это до минуты')
-    done = run('certbot', 'certonly', '--webroot', '--webroot-path', ACME, '--cert-name', name, '-d', name,
-               '--non-interactive', '--agree-tos', '--register-unsafely-without-email', check=False, timeout=300)
-    if done.returncode or not (LIVE / name / 'fullchain.pem').is_file():
-        raise Fail(f'Сертификат для {name} не выдан. Проверьте запись DNS и серое облако. '
-                   'Подробности: /var/log/letsencrypt/letsencrypt.log')
-
-
-def site_opens(name):
-    """Открывается ли сайт-прикрытие так, как его видят снаружи."""
-    link = panel.LocalHTTPS(name, 443, timeout=8, context=ssl.create_default_context())
-    try:
-        link.request('GET', '/')
-        answer = link.getresponse()
-        return answer.status == 200 and b'<html' in answer.read(4 << 20).lower()
-    except (OSError, http.client.HTTPException):
-        return False
-    finally:
-        link.close()
+    return site.vhosts('tg', item['domain'], item['tls_port'], 'on', extra, place)
 
 
 # ── установка ─────────────────────────────────────────────────────────
@@ -361,12 +218,11 @@ def apply(state):
     item = state['addons'][TAG]
     fetch_program()
     system.system_user(USER)
-    make_site(item['cover'])
-    if not (LIVE / item['domain'] / 'fullchain.pem').is_file():
+    site.make_site(item['cover'], SITE)
+    if not (site.LIVE / item['domain'] / 'fullchain.pem').is_file():
         system.nginx_apply(nginx_files(item, 'acme'))
-        certificate(item['domain'])
-    HOOK.parent.mkdir(parents=True, exist_ok=True)
-    system.write(HOOK, '#!/bin/sh\n' + system.MARK + 'systemctl reload nginx\n', 0o755)
+        site.certificate(item['domain'], 'Проверьте запись DNS и серое облако')
+    site.hook()
     # Порт меняется только при восстановлении из копии: его Telemt читает лишь при запуске.
     stale = not CONFIG.exists() or f'port = {item["port"]}\n' not in CONFIG.read_text()
     if stale:
@@ -383,22 +239,13 @@ def apply(state):
     system.nginx_apply(nginx_files(item, 'on' if item['on'] else 'off'))
 
 
-def free_port(first, taken):
-    port = system.free_port(first)
-    while port in taken:
-        port = system.free_port(port + 1)
-    return port
-
-
 def install(state, api):
     system.need_disk(0.7)
-    if not SNI.parent.is_dir() or not UPSTREAM.parent.is_dir():
+    if not site.ready():
         raise Fail('nginx настроен не установщиком 3X-UI AUTO NGINX, Telegram WEB подключить некуда')
     address = system.public_ip()
-    busy = {name for name in panel.managed()['domains'].values() if name}
-    busy |= {other.get('domain') for other in state['addons'].values()} | {state.get('ns')}
     name = ask('Имя для Telegram', f'tg.{addons.base_domain(api.domain)}', addons.hostname)
-    if name in busy:
+    if name in site.busy(state):
         raise Fail('Это имя уже занято')
     info(f'Создайте в DNS запись, в Cloudflare облако серое:   A  {name}  →  {address}')
     while True:
@@ -411,17 +258,18 @@ def install(state, api):
         warn('не удалось спросить DNS, проверьте сеть сервера' if found is None
              else f'{name} {dnsq.points(found)}, а нужно {address}')
     step(f'Ставлю {TITLE}')
-    port = free_port(18080, ())
-    spare = free_port(port + 1, (port,))
-    site = free_port(spare + 1, (port, spare))
+    port = site.free_port(18080)
+    spare = site.free_port(port + 1, (port,))
+    decoy = site.free_port(spare + 1, (port, spare))
     state['addons'][TAG] = {
-        'on': True, 'domain': name, 'address': address, 'port': port, 'spare_port': spare, 'site_port': site,
-        'tls_port': free_port(17446, (port, spare, site)), 'spare': secrets.token_hex(16), 'cover': pick_cover(),
-        'cert_ours': not (LIVE / name).exists()}
+        'on': True, 'domain': name, 'address': address, 'port': port, 'spare_port': spare, 'site_port': decoy,
+        'tls_port': site.free_port(17446, (port, spare, decoy)), 'spare': secrets.token_hex(16),
+        'cover': site.pick_cover(state),
+        'cert_ours': not (site.LIVE / name).exists()}
     try:
         CONFIG.unlink(missing_ok=True)
         apply(state)
-        if not any(site_opens(name) or time.sleep(0.5) for _ in range(12)):
+        if not any(site.site_opens(name) or time.sleep(0.5) for _ in range(12)):
             raise Fail(f'Сайт https://{name} не открылся через nginx')
     except (Fail, OSError) as error:
         remove(state, api)
@@ -444,9 +292,8 @@ def remove(state, api):
     item = state['addons'][TAG]
     system.nginx_apply(nginx_files(item, 'drop'))
     system.service_drop(UNIT)
-    if item.get('cert_ours') and (LIVE / item['domain']).exists():
-        run('certbot', 'delete', '--cert-name', item['domain'], '--non-interactive', check=False)
-    for path in (CONFIG, PROGRAM, HOOK):
+    site.forget(item, 'cdn' in state['addons'])
+    for path in (CONFIG, PROGRAM):
         path.unlink(missing_ok=True)
     for path in (SITE, Path(f'/var/lib/{USER}')):
         shutil.rmtree(path, ignore_errors=True)

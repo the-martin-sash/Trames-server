@@ -6,9 +6,10 @@ import struct
 import sys
 import tomllib
 import unittest
+from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import addons, dnsq, links, ssh, sync, telegram, ui  # noqa: E402
+from app import addons, cdn, dnsq, links, site, ssh, sync, telegram, ui, xdrive  # noqa: E402
 
 PBK = 'PUBKEY'
 REALITY = ('vless://11111111-1111-1111-1111-111111111111@p.example.com:443?encryption=none&flow=xtls-rprx-vision'
@@ -104,6 +105,78 @@ class Telegram(unittest.TestCase):
         self.assertEqual(telegram.link(state, {'id': 5}), 'tg://webproxy?server=tg.example.com&secret=dd' + 'a' * 32)
         state['addons']['telegram'] = self.item | {'on': False}
         self.assertIsNone(telegram.link(state, {'id': 5}))
+
+
+class Cloudflare(unittest.TestCase):
+    item = {'on': True, 'domain': 'cdn.example.com', 'path': '/abc/', 'port': 7, 'tls_port': 8}
+
+    class Link:
+        """Ответ Cloudflare понарошку."""
+        def __init__(self, status, headers, body=b''):
+            self.status, self.headers, self.body = status, headers, body
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return self
+
+        def read(self, size):
+            return self.body
+
+        def getheader(self, name):
+            return self.headers.get(name)
+
+        def close(self):
+            pass
+
+    def test_trouble(self):
+        ray = {'cf-ray': '1'}
+        self.assertEqual(cdn.trouble(self.item, self.Link(200, ray, b'trames')), '')
+        for status, headers, word in ((200, {}, 'мимо'), (301, ray, 'Full (strict)'), (526, ray, 'Full (strict)'),
+                                      (522, ray, 'не достучался'), (403, ray, 'робота'), (404, ray, '404')):
+            self.assertIn(word, cdn.trouble(self.item, self.Link(status, headers)))
+
+    def test_nginx_stages(self):
+        self.assertEqual(set(cdn.nginx_files(self.item, 'drop').values()), {None})
+        first, *stream = cdn.nginx_files(self.item, 'acme').values()
+        self.assertNotIn('ssl_certificate', first)
+        self.assertEqual(stream, [None, None])
+        self.assertEqual({path.name for path in site.files('tg')}, {'trames-tg.conf', 'trames.conf'})
+
+
+class XDrive(unittest.TestCase):
+    disk = {'kind': 'disk', 'folder': 'trames-1', 'secrets': ['user', 'a+b/c'], 'encryption': 'KEY'}
+    s3 = {'kind': 's3', 'folder': 'f', 'secrets': ['AKIDEXAMPLE', 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'],
+          'endpoint': 'https://s3.example.com', 'region': 'ru-msk', 'bucket': 'my-bucket', 'encryption': 'KEY'}
+
+    def test_link(self):
+        parts = urlsplit(xdrive.link(self.disk, 'uuid', 'T · XDRIVE'))
+        query = {key: value[0] for key, value in parse_qs(parts.query, strict_parsing=True).items()}
+        self.assertEqual((parts.hostname, parts.port, unquote(parts.fragment)), ('webdav.yandex.ru', 443, 'T · XDRIVE'))
+        self.assertEqual((query['type'], query['service'], query['secrets']), ('xdrive', 'template', 'user,a+b/c'))
+        self.assertEqual(json.loads(query['extra'])['template'], xdrive.settings(self.disk)['template'])
+        # Новый Xray подключается к S3 по адресу из ссылки.
+        self.assertEqual(urlsplit(xdrive.link(self.s3, 'uuid', 'x')).netloc, 'uuid@s3.example.com:443')
+
+    def test_signature(self):
+        # Подпись сверена с botocore (S3SigV4Auth).
+        headers = xdrive.sign(self.s3, 'PUT', '/my-bucket/f/check-1', b'hello', now=1766800000)
+        self.assertTrue(headers['Authorization'].endswith('Signature=a3f743dfc4bc24a5af60252c18e37bdb7c7cd7a393005a0ff0ad6d6139b45766'))
+
+    def test_answers(self):
+        for wrong in ('a,b', 'a b', 'пароль', 'abc'):
+            with self.assertRaises(ValueError):
+                xdrive.secret(wrong)
+        self.assertEqual(xdrive.secret('YCAJ+x/_-~!'), 'YCAJ+x/_-~!')
+        for wrong in ('http://s3.example.com', 'https://a/b', 's3.example.com'):
+            with self.assertRaises(ValueError):
+                xdrive.endpoint(wrong)
+
+    def test_only_given(self):
+        state = {'title': 'T', 'addons': {'xdrive': {**self.disk, 'on': True, 'inbound': 6}}}
+        self.assertEqual(len(sync.drive_lines(state, {'uuid': 'u', 'inboundIds': [1, 6]})), 1)
+        self.assertEqual(sync.drive_lines(state, {'uuid': 'u', 'inboundIds': [1]}), [])
 
 
 class Dns(unittest.TestCase):

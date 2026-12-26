@@ -7,7 +7,7 @@ import shutil
 import string
 import subprocess
 
-from . import addons, dnsq, panel, subserver, sync, system, telegram
+from . import addons, cdn, dnsq, panel, site, subserver, sync, system, telegram, xdrive
 from .system import run
 from .ui import Fail, ask, bold, info, ok, say, step, warn, yes
 
@@ -115,7 +115,7 @@ def cheat_sheet(state):
         WebSocket и gRPC                 N
         VLESS Vision                     N
         AmneziaWG                        Y
-        XHTTP для CDN                    Y
+        XHTTP для CDN                    N  (вход через Cloudflare есть в дополнениях)
       Скрыть IP через WARP               Y
       AdGuard Home                       N
       Создать клиента                    N  (людей добавим в своём меню)
@@ -142,6 +142,8 @@ def connect(state):
     system.save_state(state)
     addons.repair(state, api)
     telegram.repair(state)
+    cdn.repair(state, api)
+    xdrive.repair(state, api)
     sync.sync(state, api)
     system.save_state(state)
     system.service('trames-sub.service', subserver.UNIT)
@@ -176,7 +178,8 @@ def uninstall(state):
                  *(f'trames-{tag}.service' for tag in addons.DNS)):
         system.service_drop(name)
     try:
-        system.nginx_apply({SNIPPET: None})
+        # Если панель недоступна, дополнения сами себя не убрали.
+        system.nginx_apply({SNIPPET: None, **site.vhosts('tg', '', 0, 'drop'), **site.vhosts('cdn', '', 0, 'drop')})
     except Fail as error:
         warn(str(error))
     # Правило для порта SSH остаётся: через него вы сейчас и работаете.

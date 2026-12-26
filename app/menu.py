@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 import time
 
-from . import VERSION, addons, backup, base, check, panel, ssh, sync, system, telegram
+from . import VERSION, addons, backup, base, cdn, check, panel, ssh, sync, system, telegram, xdrive
 from .system import run
 from .ui import (Cancel, Fail, ask, bad, banner, bold, dim, green, info, menu, ok, pad, pause, say, step, warn,
                  yellow, yes)
@@ -63,9 +63,9 @@ def add_person(state, api):
     rows = api.people()
     name = ask('Имя латиницей', check=check_name(rows))
     fields = limits()
-    hidden = state.get('dns_backend', {}).get('inbound')
+    hidden = {state.get('dns_backend', {}).get('inbound'), state['addons'].get(xdrive.TAG, {}).get('inbound')}
     ids = [row['id'] for row in api.inbounds()
-           if row['protocol'] in ('vless', 'trojan', 'hysteria', 'amneziawg') and row['id'] != hidden
+           if row['protocol'] in ('vless', 'trojan', 'hysteria', 'amneziawg') and row['id'] not in hidden
            and not row.get('nodeId')]
     sub = ''.join(base.secrets.choice(base.string.ascii_letters + base.string.digits) for _ in range(20))
     # Vision-flow панель сама оставит только там, где он нужен.
@@ -114,7 +114,9 @@ def person_menu(state, api, email):
             ('4', 'Срок и лимит', ''),
             ('5', 'Обнулить трафик', ''),
             ('6', 'Выдать новую ссылку', dim('старая перестанет открываться')),
-            ('7', 'Удалить', '')])
+            ('7', 'Удалить', ''),
+            *([('8', 'XDRIVE', dim('включён' if xdrive.given(state, row) else 'выключен'))]
+              if xdrive.TAG in state['addons'] else [])])
         if choice is None:
             return
         if choice in ('1', '2'):
@@ -138,6 +140,8 @@ def person_menu(state, api, email):
             if not yes(f'Удалить {email}? Отменить это нельзя', False):
                 continue
             api.person(email, 'del', {})
+        elif choice == '8':
+            xdrive.give(state, api, row)
         apply(state, api)
         ok('Готово')
 
@@ -159,7 +163,7 @@ def people(state, api):
 # ── подключения и дополнения ──────────────────────────────────────────
 
 def addon_menu(state, api):
-    order = ('awg', 'ipv6', 'dnstt', 'vaydns', telegram.TAG)
+    order = ('awg', 'ipv6', 'dnstt', 'vaydns', 'slipstream', telegram.TAG, cdn.TAG, xdrive.TAG)
     while True:
         rows = []
         for i, tag in enumerate(order, 1):
@@ -178,7 +182,9 @@ def addon_menu(state, api):
                 addons.install(tag, state, api)
                 apply(state, api)
                 ok({'ipv6': 'IPv6-адреса теперь открываются через Cloudflare',
-                    telegram.TAG: f'{title} работает. Личные ссылки: «Люди и ссылки» → человек → «Telegram»'}.get(
+                    telegram.TAG: f'{title} работает. Личные ссылки: «Люди и ссылки» → человек → «Telegram»',
+                    xdrive.TAG: 'XDRIVE готов. Теперь включите его нужным людям: «Люди и ссылки» → человек → «XDRIVE»'
+                    }.get(
                         tag, f'{title} работает. У людей появится после обновления подписки'))
             continue
         action = menu(title, [('1', 'Выключить' if item['on'] else 'Включить', dim('настройки и ключи останутся')),

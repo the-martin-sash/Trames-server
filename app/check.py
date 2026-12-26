@@ -6,7 +6,7 @@ import re
 import socket
 import ssl
 
-from . import addons, dnsq, panel, system, telegram
+from . import addons, cdn, dnsq, panel, site, system, telegram, xdrive
 from .system import run
 from .ui import Fail, bad, bold, info, ok, say, step, warn
 
@@ -99,12 +99,23 @@ def full(state, address):
         found = dnsq.addresses(name)
         result(found is None or address in found, f'{name}: ' + ('DNS не ответил' if found is None
                else f'{dnsq.points(found)}'), f'нужен адрес {address}')
-        result(telegram.site_opens(name), f'Сайт {name} открывается', 'Пункт «Починить»')
+        result(site.site_opens(name), f'Сайт {name} открывается', 'Пункт «Починить»')
         try:
             days = certificate(name)
             result(days > 14, f'Сертификат {name} действует ещё {days} дн.', 'sudo certbot renew')
         except (OSError, ValueError) as error:
             result(False, f'Сертификат {name} не проверен: {error}')
+
+    if cdn.TAG in on:
+        problem = cdn.trouble(state['addons'][cdn.TAG])
+        result(not problem, f'{cdn.TITLE}: работает' if not problem else f'{cdn.TITLE}: {problem}')
+    if xdrive.TAG in on:
+        item = state['addons'][xdrive.TAG]
+        try:
+            problem = xdrive.trouble(item)
+        except Fail as error:
+            problem = str(error)
+        result(not problem, f'XDRIVE: {item["store"]} ' + ('пишет и читает' if not problem else f'– {problem}'))
 
     step('Порты')
     ssh_port = (state.get('ssh') or {}).get('port')

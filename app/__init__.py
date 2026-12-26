@@ -1,2 +1,2 @@
 """Trames-server: серверная часть для Trames поверх 3X-UI AUTO NGINX."""
-VERSION = '0.2.0'
+VERSION = '0.3.0'

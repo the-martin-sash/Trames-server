@@ -19,10 +19,13 @@ FILES = {
     ('dnstt-server', 'arm64'): '29bbfca9f306754c98203307c69ef304f74035f68fa70fd12fc51d4ed7339474',
     ('vaydns-server', 'amd64'): '9a6efbd0764ea1f9da199b1b16eb6f536c2a53700d4d5255bd8ea20203737b7e',
     ('vaydns-server', 'arm64'): 'ed96fc18d71bb14933d4847770d4e4bf1fe6c9d7eefcfff72aa8875040bbb7db',
+    ('slipstream-server', 'amd64'): 'd0254a986e7841cc1555fec459db6df562dd24c1186af6656c20a4a90d9e11ef',
+    ('slipstream-server', 'arm64'): '2f9effd90f8bd73e07ac100ad0362573d91476731fe8223909da454272e15bb3',
 }
 DNS = {
     'dnstt': dict(title='DNSTT + NoizDNS', binary='dnstt-server', letter='t', transport='dnstt'),
     'vaydns': dict(title='VayDNS', binary='vaydns-server', letter='v', transport='vaydns'),
+    'slipstream': dict(title='Slipstream', binary='slipstream-server', letter='s', transport='slipstream'),
 }
 TITLES = {'awg': 'AmneziaWG', 'ipv6': 'Выход в IPv6 через WARP', **{k: v['title'] for k, v in DNS.items()}}
 KEYS = ETC / 'keys'
@@ -196,6 +199,9 @@ def dns_units(state):
         listen = f'127.0.0.1:{item["port"]}'
         if tag == 'dnstt':
             command = f'-privkey-file {KEYS}/dnstt.key -mtu {MTU} {item["domain"]} {listen} {upstream}'
+        elif tag == 'slipstream':
+            command = (f'--dns-listen-host 127.0.0.1 --dns-listen-port {item["port"]} --cert {KEYS}/slipstream.pub '
+                       f'--key {KEYS}/slipstream.key --domain {item["domain"]} --target-address {upstream}')
         else:
             command = (f'-udp {listen} -privkey-file {KEYS}/vaydns.key -mtu {MTU} -domain {item["domain"]} '
                        f'-upstream {upstream} -log-level warning')
@@ -224,7 +230,8 @@ WantedBy=multi-user.target
     config = {'listen': {'address': f'{address}:53'}, 'backends': [], 'route': {'mode': 'multi'}, 'tunnels': [
         {'tag': tag, 'transport': DNS[tag]['transport'], 'backend': 'socks', 'domain': item['domain'],
          'port': item['port'], 'enabled': True,
-         DNS[tag]['transport']: {'mtu': MTU, 'public_key': item['public_key']}} for tag, item in on.items()]}
+         DNS[tag]['transport']: {'cert': f'{KEYS}/{tag}.pub', 'key': f'{KEYS}/{tag}.key'} if tag == 'slipstream'
+         else {'mtu': MTU, 'public_key': item['public_key']}} for tag, item in on.items()]}
     ROUTER_DIR.mkdir(mode=0o755, exist_ok=True)
     target, text = ROUTER_DIR / 'config.json', json.dumps(config, indent=1) + '\n'
     fresh = not target.exists() or target.read_text() != text
@@ -327,13 +334,18 @@ def dns_install(tag):
         KEYS.mkdir(mode=0o755, exist_ok=True)
         key, pub = KEYS / f'{tag}.key', KEYS / f'{tag}.pub'
         if not key.exists():
-            run(BIN / spec['binary'], '-gen-key', '-privkey-file', key, '-pubkey-file', pub)
+            if tag == 'slipstream':  # здесь вместо пары ключей свой сертификат
+                run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+                    '-days', '3650', '-subj', f'/CN={zone}', '-keyout', key, '-out', pub)
+            else:
+                run(BIN / spec['binary'], '-gen-key', '-privkey-file', key, '-pubkey-file', pub)
         shutil.chown(key, 'trames-dns', 'trames-dns')
         key.chmod(0o400)
         had_backend = 'dns_backend' in state
         backend(state, api)
         port = old.get('port') or system.free_port(5310)
-        state['addons'][tag] = {'on': True, 'domain': zone, 'port': port, 'public_key': pub.read_text().strip()}
+        state['addons'][tag] = {'on': True, 'domain': zone, 'port': port,
+                                'public_key': '' if tag == 'slipstream' else pub.read_text().strip()}
         try:
             dns_units(state)
             alive(tag)
