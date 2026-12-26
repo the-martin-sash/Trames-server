@@ -3,7 +3,7 @@ import json
 import secrets
 import time
 
-from . import links, panel, system
+from . import links, panel, system, telegram
 
 EVERY = '''[Unit]
 Description=Trames: sync people
@@ -68,11 +68,13 @@ def sync(state, api, save=True):
                 api.attach(row['email'], awg['inbound'])
                 changed = True
 
-    # Личные пароли DNS-туннелей: по номеру записи, чтобы новый человек не получил старый пароль.
+    # Личные пароли DNS-туннелей и Telegram: по номеру записи, чтобы новый человек не получил старый пароль.
     known = {str(row['id']) for row in people}
     state['people'] = {key: value for key, value in state['people'].items() if key in known}
     for key in known:
-        state['people'].setdefault(key, {'dns': secrets.token_hex(8)})
+        person = state['people'].setdefault(key, {})
+        person.setdefault('dns', secrets.token_hex(8))
+        person.setdefault('tg', secrets.token_hex(16))
 
     backend = state.get('dns_backend')
     wanted = [{'user': row['email'], 'pass': state['people'][str(row['id'])]['dns']} for row in people if works(row)]
@@ -84,6 +86,10 @@ def sync(state, api, save=True):
         if [a for a in current if a['user'] != 'nobody'] != wanted or not current:
             api.update_inbound(row, settings=row['settings'] | {'auth': 'password', 'accounts': accounts})
             changed = True
+
+    if telegram.write_people(state, [(row['id'], state['people'][str(row['id'])]['tg'], works(row))
+                                     for row in sorted(people, key=lambda row: row['id'])]):
+        changed = True
 
     conf = panel.settings()
     sids = {}
@@ -118,6 +124,6 @@ def job():
         api = panel.Panel()
         if mine:
             sync(state, api)
-        elif all(str(row['id']) in state['people'] for row in api.people()):
+        elif all('tg' in state['people'].get(str(row['id']), {}) for row in api.people()):
             # Открыто меню: сроки и лимиты всё равно соблюдаем, но его состояние не переписываем.
             sync(state, api, save=False)

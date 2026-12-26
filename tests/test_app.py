@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import addons, dnsq, links, ssh, sync, ui  # noqa: E402
+from app import addons, dnsq, links, ssh, sync, telegram, ui  # noqa: E402
 
 PBK = 'PUBKEY'
 REALITY = ('vless://11111111-1111-1111-1111-111111111111@p.example.com:443?encryption=none&flow=xtls-rprx-vision'
@@ -80,6 +81,29 @@ class Rules(unittest.TestCase):
                 ssh.check_user(wrong)
         with self.assertRaises(ValueError):
             ssh.check_password('short')
+
+
+class Telegram(unittest.TestCase):
+    item = {'on': True, 'domain': 'tg.example.com', 'address': '192.0.2.1', 'port': 1, 'spare_port': 2,
+            'site_port': 3, 'tls_port': 4, 'spare': '0' * 32}
+
+    def test_config(self):
+        data = tomllib.loads(telegram.config(self.item, [(5, 'a' * 32, True), (7, 'b' * 32, False)]))
+        self.assertEqual(data['access']['users'], {'p5': 'a' * 32, 'p7': 'b' * 32})
+        self.assertEqual(data['access']['user_enabled'], {'p5': True, 'p7': False})
+        self.assertEqual([p['user'] for p in data['web']['vhosts'][0]['profiles']], ['p5', 'p7'])
+        self.assertFalse(data['server']['api']['enabled'])
+        self.assertTrue(all(row['ip'] == '127.0.0.1' for row in data['server']['listeners']))
+
+    def test_nobody_when_empty(self):
+        data = tomllib.loads(telegram.config(self.item, []))
+        self.assertEqual(data['access']['user_enabled'], {'nobody': False})
+
+    def test_link_only_when_on(self):
+        state = {'addons': {'telegram': self.item}, 'people': {'5': {'tg': 'a' * 32}}}
+        self.assertEqual(telegram.link(state, {'id': 5}), 'tg://webproxy?server=tg.example.com&secret=dd' + 'a' * 32)
+        state['addons']['telegram'] = self.item | {'on': False}
+        self.assertIsNone(telegram.link(state, {'id': 5}))
 
 
 class Dns(unittest.TestCase):

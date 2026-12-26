@@ -6,7 +6,7 @@ import re
 import socket
 import ssl
 
-from . import addons, dnsq, panel, system
+from . import addons, dnsq, panel, system, telegram
 from .system import run
 from .ui import Fail, bad, bold, info, ok, say, step, warn
 
@@ -50,6 +50,8 @@ def full(state, address):
     names |= {f'trames-{tag}': addons.TITLES[tag] for tag in on if tag in addons.DNS}
     if any(tag in addons.DNS for tag in on):
         names['trames-dns'] = 'Распределитель порта 53'
+    if telegram.TAG in on:
+        names[telegram.UNIT] = telegram.TITLE
     for unit, title in names.items():
         result(system.active(unit), title, f'Служба {unit} не работает: пункт «Починить»')
 
@@ -91,6 +93,18 @@ def full(state, address):
             wrong = addons.records_ready(item['domain'], state['ns'], address)
             result(not wrong, f'{addons.TITLES[tag]}: записи {item["domain"]} верны' if not wrong
                    else f'{addons.TITLES[tag]}: ' + '; '.join(wrong))
+
+    if telegram.TAG in state['addons']:
+        name = state['addons'][telegram.TAG]['domain']
+        found = dnsq.addresses(name)
+        result(found is None or address in found, f'{name}: ' + ('DNS не ответил' if found is None
+               else f'{dnsq.points(found)}'), f'нужен адрес {address}')
+        result(telegram.site_opens(name), f'Сайт {name} открывается', 'Пункт «Починить»')
+        try:
+            days = certificate(name)
+            result(days > 14, f'Сертификат {name} действует ещё {days} дн.', 'sudo certbot renew')
+        except (OSError, ValueError) as error:
+            result(False, f'Сертификат {name} не проверен: {error}')
 
     step('Порты')
     ssh_port = (state.get('ssh') or {}).get('port')

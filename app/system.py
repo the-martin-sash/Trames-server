@@ -210,20 +210,47 @@ def arch():
     return name
 
 
-def download(url, target, sha256, mode=0o755):
-    """Скачивает файл закреплённой версии и сверяет сумму до того, как положить на место."""
-    target = Path(target)
-    if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
+def fetch(url, sha256=None):
+    """Скачивает файл в память; если сумма указана, сверяет её."""
     try:
         with urllib.request.urlopen(url, timeout=60) as answer:
             data = answer.read()
     except OSError as error:
         raise Fail(f'Не удалось скачать {url}: {error}') from None
-    if hashlib.sha256(data).hexdigest() != sha256:
-        raise Fail(f'Файл {target.name} не совпал с проверенной суммой и не установлен')
+    if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+        raise Fail(f'Файл {url.rsplit("/", 1)[1]} не совпал с проверенной суммой и не установлен')
+    return data
+
+
+def download(url, target, sha256, mode=0o755):
+    """Ставит файл закреплённой версии, сверив сумму до того, как положить на место."""
+    target = Path(target)
+    if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
+        return
+    data = fetch(url, sha256)
+    target.parent.mkdir(parents=True, exist_ok=True)
     write(target, data, mode)
+
+
+def nginx_apply(files):
+    """files: {путь: текст или None}. Если nginx не принял новое, возвращает всё как было."""
+    before = {path: path.read_text() if path.exists() else None for path in files}
+    if before == files:
+        return
+
+    def put(values):
+        for path, text in values.items():
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                write(path, text, 0o600)
+    put(files)
+    test = run('nginx', '-t', check=False)
+    if test.returncode:
+        put(before)
+        reason = next((line for line in test.stderr.splitlines() if '[emerg]' in line), '')
+        raise Fail('nginx не принял новую настройку, всё возвращено назад. ' + reason.partition('[emerg]')[2].strip()[:300])
+    run('systemctl', 'reload', 'nginx')
 
 
 def disk_free_gb():

@@ -7,7 +7,7 @@ import shutil
 import string
 import subprocess
 
-from . import addons, dnsq, panel, subserver, sync, system
+from . import addons, dnsq, panel, subserver, sync, system, telegram
 from .system import run
 from .ui import Fail, ask, bold, info, ok, say, step, warn, yes
 
@@ -125,25 +125,6 @@ def cheat_sheet(state):
     info('войдите снова и запустите sudo trames.')
 
 
-def nginx_apply(text):
-    before = SNIPPET.read_text() if SNIPPET.exists() else None
-    if before == text:
-        return
-    if not SNIPPET.parent.is_dir():
-        raise Fail('nginx настроен не установщиком 3X-UI AUTO NGINX, подписку подключить некуда')
-    if text is None:
-        SNIPPET.unlink(missing_ok=True)
-    else:
-        system.write(SNIPPET, text, 0o600)
-    if run('nginx', '-t', check=False).returncode:
-        if before is None:
-            SNIPPET.unlink(missing_ok=True)
-        else:
-            system.write(SNIPPET, before, 0o600)
-        raise Fail('nginx не принял настройку подписки, всё возвращено назад')
-    run('systemctl', 'reload', 'nginx')
-
-
 def connect(state):
     """Подключает подписку Trames к установленной основе. Можно запускать сколько угодно раз."""
     if system.installer_busy():
@@ -160,12 +141,15 @@ def connect(state):
         state['addons']['awg'] = {'on': awg['enable'], 'inbound': awg['id'], 'port': awg['port'], 'ours': False}
     system.save_state(state)
     addons.repair(state, api)
+    telegram.repair(state)
     sync.sync(state, api)
     system.save_state(state)
     system.service('trames-sub.service', subserver.UNIT)
     system.write(system.UNITS / 'trames-sync.service', system.MARK + sync.JOB)
     system.service('trames-sync.timer', sync.EVERY)
-    nginx_apply(system.MARK + f'''location ^~ {state["path"]} {{
+    if not SNIPPET.parent.is_dir():
+        raise Fail('nginx настроен не установщиком 3X-UI AUTO NGINX, подписку подключить некуда')
+    system.nginx_apply({SNIPPET: system.MARK + f'''location ^~ {state["path"]} {{
     access_log off;
     error_log /dev/null crit;
     proxy_http_version 1.1;
@@ -173,7 +157,7 @@ def connect(state):
     proxy_set_header Connection "";
     proxy_pass http://unix:/run/trames/sub.sock;
 }}
-''')
+'''})
     return api
 
 
@@ -188,11 +172,11 @@ def uninstall(state):
             system.save_state(state)
     except Fail as error:
         warn(f'Панель недоступна, её настройки не изменены: {error}')
-    for name in ('trames-sync.timer', 'trames-sync.service', 'trames-sub.service', addons.ROUTER,
+    for name in ('trames-sync.timer', 'trames-sync.service', 'trames-sub.service', addons.ROUTER, telegram.UNIT,
                  *(f'trames-{tag}.service' for tag in addons.DNS)):
         system.service_drop(name)
     try:
-        nginx_apply(None)
+        system.nginx_apply({SNIPPET: None})
     except Fail as error:
         warn(str(error))
     # Правило для порта SSH остаётся: через него вы сейчас и работаете.

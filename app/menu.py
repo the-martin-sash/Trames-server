@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 import time
 
-from . import VERSION, addons, backup, base, check, panel, ssh, sync, system
+from . import VERSION, addons, backup, base, check, panel, ssh, sync, system, telegram
 from .system import run
 from .ui import (Cancel, Fail, ask, bad, banner, bold, dim, green, info, menu, ok, pad, pause, say, step, warn,
                  yellow, yes)
@@ -77,12 +77,27 @@ def add_person(state, api):
     show_link(state, api, next(row for row in api.people() if row['email'] == name))
 
 
-def show_link(state, api, row):
-    address = link(state, api, row)
-    say(f'\n  Ссылка для {bold(row["email"])}:\n\n  {address}\n')
+def show_qr(address):
     code = run('qrencode', '-t', 'UTF8', '-m', '1', address, check=False)
     if code.returncode == 0:
         say(code.stdout)
+
+
+def show_telegram(state, row):
+    address = telegram.link(state, row)
+    if not address:
+        warn('Telegram WEB не включён: меню → «Дополнения»')
+        return
+    say(f'\n  Прокси Telegram для {bold(row["email"])}:\n\n  {address}\n')
+    show_qr(address)
+    info('Откройте ссылку на устройстве, где стоит Telegram, и нажмите «Подключить».')
+    info('Нужна свежая версия Telegram с типом прокси WEB. Трафик прокси в лимит человека не входит.')
+
+
+def show_link(state, api, row):
+    address = link(state, api, row)
+    say(f'\n  Ссылка для {bold(row["email"])}:\n\n  {address}\n')
+    show_qr(address)
     info('В Trames: добавить профиль → вставить ссылку или снять QR-код.')
     info('Ссылка личная: кто её знает, тот может подключиться.')
 
@@ -94,28 +109,32 @@ def person_menu(state, api, email):
             return
         choice = menu(f'{email}   {person_note(row)}', [
             ('1', 'Показать ссылку и QR-код', ''),
-            ('2', 'Выключить' if row['enable'] else 'Включить', ''),
-            ('3', 'Срок и лимит', ''),
-            ('4', 'Обнулить трафик', ''),
-            ('5', 'Выдать новую ссылку', dim('старая перестанет открываться')),
-            ('6', 'Удалить', '')])
+            ('2', 'Telegram', dim('личная ссылка прокси')),
+            ('3', 'Выключить' if row['enable'] else 'Включить', ''),
+            ('4', 'Срок и лимит', ''),
+            ('5', 'Обнулить трафик', ''),
+            ('6', 'Выдать новую ссылку', dim('старая перестанет открываться')),
+            ('7', 'Удалить', '')])
         if choice is None:
             return
-        if choice == '1':
-            show_link(state, api, row)
+        if choice in ('1', '2'):
+            show_link(state, api, row) if choice == '1' else show_telegram(state, row)
             pause()
             continue
-        if choice == '2':
+        if choice == '3':
             api.person(email, 'update', {'enable': not row['enable']})
-        elif choice == '3':
-            api.person(email, 'update', limits())
         elif choice == '4':
-            api.person(email, 'resetTraffic', {})
+            api.person(email, 'update', limits())
         elif choice == '5':
+            api.person(email, 'resetTraffic', {})
+        elif choice == '6':
             sub = ''.join(base.secrets.choice(base.string.ascii_letters + base.string.digits) for _ in range(20))
             api.person(email, 'update', {'subId': sub})
-            warn('Подключения, которые уже есть в телефоне, продолжат работать. Чтобы закрыть доступ, удалите человека')
-        elif choice == '6':
+            state['people'].get(str(row['id']), {}).pop('tg', None)  # sync выдаст новый секрет Telegram
+            warn('Подключения, которые уже есть в Trames, продолжат работать. Чтобы закрыть доступ, удалите человека')
+            if telegram.TAG in state['addons']:
+                warn('Ссылка Telegram тоже новая, старая больше не действует')
+        elif choice == '7':
             if not yes(f'Удалить {email}? Отменить это нельзя', False):
                 continue
             api.person(email, 'del', {})
@@ -140,7 +159,7 @@ def people(state, api):
 # ── подключения и дополнения ──────────────────────────────────────────
 
 def addon_menu(state, api):
-    order = ('awg', 'ipv6', 'dnstt', 'vaydns')
+    order = ('awg', 'ipv6', 'dnstt', 'vaydns', telegram.TAG)
     while True:
         rows = []
         for i, tag in enumerate(order, 1):
@@ -158,8 +177,9 @@ def addon_menu(state, api):
             if yes(f'Установить {title}?'):
                 addons.install(tag, state, api)
                 apply(state, api)
-                ok(f'{title} работает. У людей появится после обновления подписки'
-                   if tag != 'ipv6' else 'IPv6-адреса теперь открываются через Cloudflare')
+                ok({'ipv6': 'IPv6-адреса теперь открываются через Cloudflare',
+                    telegram.TAG: f'{title} работает. Личные ссылки: «Люди и ссылки» → человек → «Telegram»'}.get(
+                        tag, f'{title} работает. У людей появится после обновления подписки'))
             continue
         action = menu(title, [('1', 'Выключить' if item['on'] else 'Включить', dim('настройки и ключи останутся')),
                               ('2', 'Удалить', dim('ключи сотрутся'))])

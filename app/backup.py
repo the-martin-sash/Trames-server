@@ -81,5 +81,7 @@ def restore(path):
         state['ssh'] = ssh
     # Своими считаем только те открытые порты, которые есть на этом сервере.
     state['ufw'] = [rule for rule in state.get('ufw', []) if f'ufw allow {rule}' in system.ufw_rules()]
+    if 'telegram' in state['addons']:  # копию могли вернуть на другом сервере
+        state['addons']['telegram']['address'] = system.public_ip()
     system.save_state(state)
     return state
