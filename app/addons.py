@@ -282,12 +282,12 @@ def records_ready(zone, ns, address):
     if found is None:
         problems.append('не удалось спросить DNS, проверьте сеть сервера')
     elif address not in found:
-        problems.append(f'{ns} указывает на {", ".join(found) or "ничего"}, а нужно {address}')
+        problems.append(f'{ns} {dnsq.points(found)}, а нужно {address}')
     owners = dnsq.delegation(zone)
     if owners is None:
         problems.append(f'не удалось узнать запись NS для {zone}')
     elif ns not in owners:
-        problems.append(f'запись NS {zone} указывает на {", ".join(owners) or "ничего"}, а нужно {ns}')
+        problems.append(f'запись NS {zone} {dnsq.points(owners)}, а нужно {ns}')
     return problems
 
 

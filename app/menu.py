@@ -186,6 +186,36 @@ def connections(state, api):
     pause()
 
 
+# ── панель ────────────────────────────────────────────────────────────
+
+def panel_menu(api):
+    while True:
+        user, second = panel.login()
+        step('Панель 3x-ui')
+        info(f'Адрес   {bold(f"https://{api.domain}{api.base}")}')
+        info(f'Логин   {bold(user)}')
+        info('Пароль  ' + dim('хранится зашифрованным, показать нельзя'))
+        if second:
+            info('Вход с кодом из приложения (2FA) включён')
+        info('Адрес секретный: не показывайте его посторонним.')
+        if menu('Панель', [('1', 'Задать новый пароль', dim('если забыли'))]) is None:
+            return
+        value = ask('Новый пароль, от 14 символов (Enter – придумать самому серверу)', secret=True,
+                    check=lambda text: ssh.check_password(text) if text else '')
+        if value:
+            if ask('Пароль ещё раз', secret=True) != value:
+                warn('Пароли не совпали, ничего не изменено')
+                continue
+            panel.set_password(user, value)
+            ok('Пароль изменён')
+        else:
+            value = ''.join(base.secrets.choice(base.string.ascii_letters + base.string.digits) for _ in range(20))
+            panel.set_password(user, value)
+            ok(f'Новый пароль: {bold(value)}')
+            warn('Сохраните его сейчас: второй раз он не покажется')
+        pause()
+
+
 # ── обслуживание ──────────────────────────────────────────────────────
 
 def repair(state):
@@ -286,11 +316,12 @@ def main_menu(state):
             ('2', 'Подключения', ''),
             ('3', 'Дополнения', dim(f'включено {on}')),
             ('4', 'Проверка', ''),
-            ('5', 'Обслуживание', dim('копии, обновления, домены'))], 'Выход')
+            ('5', 'Обслуживание', dim('копии, обновления, домены')),
+            ('6', 'Панель', dim('адрес и пароль'))], 'Выход')
         if choice is None:
             return
         try:
-            if api is None and choice in ('1', '2', '3'):
+            if api is None and choice in ('1', '2', '3', '6'):
                 api = repair(state)
             if choice == '1':
                 people(state, api)
@@ -303,6 +334,8 @@ def main_menu(state):
                 pause()
             elif choice == '5' and not service_menu(state, api):
                 return
+            elif choice == '6':
+                panel_menu(api)
         except Fail as error:
             bad(str(error))
             system.save_state(state) if system.ETC.exists() else None

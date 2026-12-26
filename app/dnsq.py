@@ -64,6 +64,11 @@ def _any(name, kind, servers=RESOLVERS, recursive=True):
     return None
 
 
+def points(found):
+    """«указывает на …» словами."""
+    return f'указывает на {", ".join(found)}' if found else 'никуда не указывает'
+
+
 def addresses(name):
     """Адреса имени. None – узнать не удалось."""
     found = _any(name, A)

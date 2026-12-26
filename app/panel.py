@@ -49,6 +49,21 @@ def settings():
         raise Fail(f'Не удалось прочитать базу панели: {error}') from None
 
 
+def login():
+    """(имя входа, включена ли двухфакторная защита)."""
+    try:
+        with contextlib.closing(sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            row = db.execute('SELECT username FROM users ORDER BY id LIMIT 1').fetchone()
+    except sqlite3.Error as error:
+        raise Fail(f'Не удалось прочитать базу панели: {error}') from None
+    return (row[0] if row else ''), settings().get('twoFactorEnable') == 'true'
+
+
+def set_password(user, password):
+    """Меняет пароль входа программой панели; сам пароль она хранит только зашифрованным."""
+    run(XUI, 'setting', '-username', user, '-password', password)
+
+
 class LocalHTTPS(http.client.HTTPSConnection):
     """Подключается к 127.0.0.1, но сертификат проверяет по домену."""
 
