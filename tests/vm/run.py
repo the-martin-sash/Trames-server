@@ -117,9 +117,10 @@ def surroundings():
         hosts.writelines(f'{ip} {name}\n' for name, ip in NAMES.items())
     os.chdir(WORK)
     sh('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=Trames test CA',
-       '-keyout', 'ca.key', '-out', 'ca.pem')
+       '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', 'ca.key', '-out', 'ca.pem')
     sh('openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=fake', '-keyout', 'fake.key', '-out', 'fake.csr')
-    Path('san').write_text('subjectAltName=' + ','.join(f'DNS:{n}' for n in (*FAKE, f'acme.{ZONE}', 'localhost')))
+    Path('san').write_text('subjectAltName=' + ','.join(f'DNS:{n}' for n in (*FAKE, f'acme.{ZONE}', 'localhost'))
+                          + '\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n')
     sh('openssl', 'x509', '-req', '-in', 'fake.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '30',
        '-extfile', 'san', '-out', 'fake.pem')
     threading.Thread(target=dns_server, daemon=True).start()
@@ -278,10 +279,15 @@ def install():
     window.answer(r'Пароль ещё раз', PASSWORD)
     window.wait(r'sudo trames')
     window.end()
+    # Новый вход проверим паролем, а служебные команды дальше пойдут ключом.
+    vm(f'''install -d -m 700 -o {USER} -g {USER} /home/{USER}/.ssh
+install -m 600 -o {USER} -g {USER} /home/ubuntu/.ssh/authorized_keys /home/{USER}/.ssh/''')
 
     title('Второе окно: новый вход и установщик 3X-UI AUTO NGINX')
     window = Terminal('sudo trames', USER, PORT, PASSWORD)
     window.answer(r'assword[^:]*:', PASSWORD)
+    vm(f'echo "{USER} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-test; chmod 440 /etc/sudoers.d/90-test')
+    LOGIN[:] = [USER, PORT]
     window.answer(r'Закрыть старый вход', 'да')
     window.answer(r'Имя для панели', f'cloud.{ZONE}')
     window.answer(r'Имя для REALITY', f'www.{ZONE}')
@@ -300,19 +306,8 @@ def install():
     window.end()
     result(True, 'Установщик и Trames-server поставлены')
 
-    # Дальше заходим ключом: пароль уже проверен.
-    vm_password(f'install -d -m 700 -o {USER} -g {USER} /home/{USER}/.ssh && '
-                f'install -m 600 -o {USER} -g {USER} /home/ubuntu/.ssh/authorized_keys /home/{USER}/.ssh/ && '
-                f'echo "{USER} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-test && chmod 440 /etc/sudoers.d/90-test')
-    LOGIN[:] = [USER, PORT]
     closed = sh('ssh', *OPTIONS, '-i', 'key', '-o', 'BatchMode=yes', f'ubuntu@{VM}', 'true', check=False).returncode
     result(closed != 0, 'Старый порт 22 закрыт')
-
-
-def vm_password(command):
-    window = Terminal(f"sudo bash -c '{command}'", USER, PORT, PASSWORD)
-    window.answer(r'assword[^:]*:', PASSWORD)
-    window.end()
 
 
 def reboot():
@@ -497,12 +492,12 @@ def main():
     try:
         scenario()
     except Exception as error:  # показываем состояние машины при любой неудаче
-        print(f'\n{type(error).__name__}: {str(error)[:3000]}', flush=True)
+        print(f'\n{type(error).__name__}: {str(error)[:300]}', flush=True)
         FAILED.append(f'Остановилось: {type(error).__name__}')
         LOGS = ('systemctl --failed --no-pager; journalctl -p warning -b --no-pager | tail -60; '
-                'tail -40 /var/log/letsencrypt/letsencrypt.log')
+                'grep -v "^$" /var/log/letsencrypt/letsencrypt.log | tail -60 | cut -c1-600')
         try:
-            print(vm(LOGS, check=False) if LOGIN[1] == PORT else '')
+            print(vm(LOGS, check=False))
         except Exception as second:
             print(second)
         print(Path('pebble.log').read_text()[-1500:])
