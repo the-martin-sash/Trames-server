@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import socketserver
 import ssl
 import struct
 import subprocess
@@ -89,6 +90,14 @@ def dns_server():
         threading.Thread(target=one, args=(data, peer), daemon=True).start()
 
 
+class DnsTcp(socketserver.StreamRequestHandler):
+    """То же по TCP: так спрашивает Pebble."""
+    def handle(self):
+        while size := self.rfile.read(2):
+            answer = dns_answer(self.rfile.read(struct.unpack('!H', size)[0]))
+            self.wfile.write(struct.pack('!H', len(answer)) + answer)
+
+
 class WhoAmI(http.server.BaseHTTPRequestHandler):
     """Отвечает адресом того, кто спросил: вместо api.ipify.org и как страница для проверки туннелей."""
     def do_GET(self):
@@ -124,6 +133,8 @@ def surroundings():
     sh('openssl', 'x509', '-req', '-in', 'fake.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '30',
        '-extfile', 'san', '-out', 'fake.pem')
     threading.Thread(target=dns_server, daemon=True).start()
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    threading.Thread(target=socketserver.ThreadingTCPServer((HOST, 53), DnsTcp).serve_forever, daemon=True).start()
     for port, tls in ((8088, False), (443, True)):
         server = http.server.ThreadingHTTPServer((HOST, port), WhoAmI)
         if tls:
