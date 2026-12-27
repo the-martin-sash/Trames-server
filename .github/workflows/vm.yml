@@ -1,0 +1,49 @@
+name: Проверка на Ubuntu
+# Ставит Trames-server на чистую виртуальную машину с Ubuntu и подключается к ней снаружи.
+on:
+  push:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vm-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  vm:
+    name: Ubuntu ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {version: '26.04', code: resolute}
+          - {version: '24.04', code: noble}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Быстрые тесты
+        run: python3 -m unittest discover tests
+      - name: Программы для проверки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils python3-venv >/dev/null
+          sudo python3 -m venv /opt/probe
+          sudo /opt/probe/bin/pip install -q pexpect kcp noiseprotocol
+          mkdir -p bin && cd bin
+          get() { curl -fsSL --retry 3 -o "$2" "$3" && echo "$1  $2" | sha256sum -c -; }
+          get 09c193bb9543623822557779391afcb5a1adeda92cf7df48101804cc4cbf9b1c pebble.tgz https://github.com/letsencrypt/pebble/releases/download/v2.10.0/pebble-linux-amd64.tar.gz
+          tar xzf pebble.tgz --strip-components=3
+          get 70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip
+          unzip -oq xray.zip xray
+          get 365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115 hysteria https://github.com/apernet/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64
+          chmod +x pebble xray hysteria
+      - name: Образ Ubuntu ${{ matrix.version }}
+        run: |
+          base=https://cloud-images.ubuntu.com/${{ matrix.code }}/current
+          file=${{ matrix.code }}-server-cloudimg-amd64.img
+          curl -fsSL --retry 3 -O "$base/$file"
+          curl -fsSL "$base/SHA256SUMS" | grep " \*\?$file$" | sha256sum -c -
+          mv "$file" ubuntu.img
+      - name: Установка, подключения, перезагрузка, удаление
+        run: sudo env PYTHONUNBUFFERED=1 /opt/probe/bin/python tests/vm/run.py ubuntu.img
