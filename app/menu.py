@@ -1,5 +1,6 @@
 """Меню команды trames."""
 from datetime import datetime
+from pathlib import Path
 import re
 import time
 
@@ -385,4 +386,7 @@ def start():
     step('Подключаю подписку Trames')
     base.connect(state)
     ok('Готово. Теперь добавьте людей и дополнения')
+    if Path('/var/run/reboot-required').exists():
+        warn('Сначала перезагрузите сервер, чтобы заработало новое ядро: выход из меню, затем sudo reboot')
+        info('Через минуту войдите снова и запустите sudo trames.')
     return main_menu(state)

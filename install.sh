@@ -16,7 +16,7 @@ main() {
     trap "rm -rf -- '$work'" EXIT
 
     echo 'Готовлю сервер…'
-    export DEBIAN_FRONTEND=noninteractive
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
     apt-get -o DPkg::Lock::Timeout=300 update -qq
     apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends \
         python3 curl ca-certificates openssl tar ufw qrencode iproute2 sudo openssh-server >/dev/null

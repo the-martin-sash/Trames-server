@@ -4,6 +4,7 @@ sudo python3 tests/vm/run.py ОБРАЗ.img   (папка с программа�
 
 Машина считает, что она VPS: у неё свой адрес, домен и сертификаты. Домен и «интернет-службы»
 понарошку держит этот скрипт, сертификаты выдаёт Pebble – тестовый центр Let's Encrypt."""
+import base64
 import http.server
 import json
 import os
@@ -23,7 +24,7 @@ import pexpect
 
 HERE, ROOT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[2]
 BIN, WORK = Path('bin').resolve(), Path('vm-work').resolve()
-HOST, VM, ZONE = '45.12.34.1', '45.12.34.10', 'trames.test'
+HOST, VM, ZONE = '45.12.34.1', '45.12.34.10', 'primer.test'
 PASSWORD = 'Proverka-' + os.urandom(6).hex()
 PORT, USER = 22022, 'admin1'
 FAKE = ('api.ipify.org', 'ifconfig.me', 'checkip.amazonaws.com')
@@ -49,7 +50,7 @@ def result(good, text):
 # ── «интернет» вокруг машины ──────────────────────────────────────────
 
 def dns_answer(data):
-    """Домен trames.test отвечаем сами, остальное спрашиваем у настоящего DNS."""
+    """Домен primer.test отвечаем сами, остальное спрашиваем у настоящего DNS."""
     at, labels = 12, []
     while data[at]:
         labels.append(data[at + 1:at + 1 + data[at]].decode().lower())
@@ -415,6 +416,36 @@ def xray(link, name):
     client([BIN / 'xray', 'run', '-c', 'xray.json'], 'socks5h://127.0.0.1:20800', name)
 
 
+def amnezia(line, person):
+    """Подключается ключом vpn:// из подписки: тот же AmneziaWG, что в телефоне."""
+    data = line[6:] + '=' * (-len(line[6:]) % 4)
+    body = json.loads(base64.urlsafe_b64decode(data))
+    conf = json.loads(body['containers'][0]['awg']['last_config'])['config']
+    settings, address, mtu = [], '', '1280'
+    for row in conf.splitlines():
+        key, _, value = (part.strip() for part in row.partition('='))
+        if row.startswith('#') or not value:
+            continue
+        key = re.sub(r'(?<=[a-z])(?=[A-Z])', '_', key).lower()
+        if key == 'address':
+            address = next(ip.split('/')[0] for ip in value.split(', ') if '.' in ip)
+        elif key == 'mtu':
+            mtu = value
+        elif key == 'allowed_ips':
+            settings += [f'allowed_ip={ip.strip()}' for ip in value.split(',')]
+        elif key != 'dns':
+            if key.endswith('_key'):
+                value = base64.b64decode(value).hex()
+            elif key == 'endpoint':
+                value = f'{VM}:{value.rpartition(":")[2]}'
+            key = {'persistent_keepalive': 'persistent_keepalive_interval'}.get(key, key)
+            settings.append(f'{key}={value}')
+    # Раздел собеседника начинается с его ключа.
+    done = sh(BIN / 'awg_probe', address, mtu, f'http://{HOST}:8088/', input='\n'.join(settings) + '\n', check=False)
+    result(done.stdout == VM, f'AmneziaWG ({person}): страница открыта через сервер'
+           + ('' if done.stdout == VM else f' – нет\n{conf}\n{done.stdout}{done.stderr[-1500:]}'))
+
+
 def connections(name, tunnels=True):
     title(f'Подключаюсь снаружи как {name}')
     code, lines = subscription(name)
@@ -424,6 +455,8 @@ def connections(name, tunnels=True):
         label = unquote(line.split('#')[-1])
         if line.startswith('vless://'):
             xray(line, label)
+        elif line.startswith('vpn://'):
+            amnezia(line, name)
         elif line.startswith('hysteria2://'):
             Path('hy.yaml').write_text(json.dumps({
                 'server': line.split('#')[0], 'tls': {'ca': str(WORK / 'acme.pem')}, 'socks5': {'listen': '127.0.0.1:20801'}}))
@@ -480,6 +513,11 @@ def scenario():
     vm(f'trames restore {copy}')
     result(subscription('anna') == before, 'Восстановление возвращает ту же подписку')
     connections('boris')
+
+    title('Обновление поверх установленной')
+    before = subscription('anna')
+    vm('TRAMES_SOURCE=/root/src bash /root/src/install.sh --no-start && trames repair')
+    result(subscription('anna') == before, 'После обновления подписка та же')
 
     title('Продление сертификатов')
     out = vm('certbot renew --force-renewal 2>&1; echo "RC=$?"', check=False)

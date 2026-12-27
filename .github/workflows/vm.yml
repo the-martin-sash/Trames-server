@@ -22,6 +22,8 @@ jobs:
           - {version: '24.04', code: noble}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version: stable, cache: false}
       - name: Быстрые тесты
         run: python3 -m unittest discover tests
       - name: Программы для проверки
@@ -38,6 +40,7 @@ jobs:
           unzip -oq xray.zip xray
           get 365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115 hysteria https://github.com/apernet/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64
           chmod +x pebble xray hysteria
+          cd ../tests/awg_probe && go mod tidy && go build -o ../../bin/awg_probe .
       - name: Образ Ubuntu ${{ matrix.version }}
         run: |
           base=https://cloud-images.ubuntu.com/${{ matrix.code }}/current
