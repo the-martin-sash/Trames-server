@@ -491,8 +491,9 @@ def scenario():
 
 
 def main():
+    image = Path(sys.argv[1]).resolve()
     surroundings()
-    boot(Path(sys.argv[1]).resolve())
+    boot(image)
     try:
         scenario()
     except Exception as error:  # показываем состояние машины при любой неудаче
