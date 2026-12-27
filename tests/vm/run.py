@@ -438,6 +438,7 @@ def amnezia(line, person):
                 value = base64.b64decode(value).hex()
             elif key == 'endpoint':
                 value = f'{VM}:{value.rpartition(":")[2]}'
+            value = {'on': 'true', 'off': 'false'}.get(value, value)
             key = {'persistent_keepalive': 'persistent_keepalive_interval'}.get(key, key)
             settings.append(f'{key}={value}')
     # Раздел собеседника начинается с его ключа.
